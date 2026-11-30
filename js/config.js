@@ -26,7 +26,25 @@ async function getAuthConfig() {
     return _authConfigCache;
   }
   
-  // 🎯 Dedup: kalau ada in-flight, tunggu yang sama
+  // ═══════════════════════════════════════════════════════════
+  // CEK PRELOAD PROMISE (dari <head>)
+  // ═══════════════════════════════════════════════════════════
+  if (window.__preloadAuthConfigPromise) {
+    console.log('⏳ getAuthConfig: waiting preload promise...');
+    const preload = await window.__preloadAuthConfigPromise;
+    window.__preloadAuthConfigPromise = null;
+    
+    if (preload && preload.status === 'success' && preload.activeUrl) {
+      _authConfigCache = { activeUrl: preload.activeUrl, active: preload.active, total: preload.total };
+      _authConfigCacheTime = Date.now();
+      _authConfigNegativeUntil = 0;
+      console.log('✅ Auth config from <head> preload');
+      return _authConfigCache;
+    }
+    console.log('⚠️ Preload gagal, fallback ke fetch');
+  }
+  
+  // Dedup: kalau ada in-flight, tunggu yang sama
   if (_authConfigPromise) return _authConfigPromise;
   
   if (now < _authConfigNegativeUntil) {

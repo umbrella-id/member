@@ -26,15 +26,18 @@ async function checkGateStatus() {
   const lastVerify = parseInt(sessionStorage.getItem('u_last_verify') || '0');
   const CACHE_MS = 5 * 60 * 1000;
   
-  // 🎯 Layar blank — baik gate maupun konten tidak tampil
-const gateEl = document.getElementById('internalGate');
-const mainContent = document.getElementById('mainContent');
-const menuFloat = document.querySelector('.menu-float');
-// 🎯 Hanya remove class open — CSS default #internalGate { display: none }
-// JANGAN set inline display: none (bikin showGate() tidak bisa override)
-if (gateEl) gateEl.classList.remove('open');
-if (mainContent) mainContent.style.display = 'none';
-if (menuFloat) menuFloat.style.display = 'none';
+  // ═══════════════════════════════════════════════════════════
+  // INITIAL STATE: boot loading tampil, gate & content hidden
+  // ═══════════════════════════════════════════════════════════
+  const bootLoading = document.getElementById('bootLoading');
+  const gateEl = document.getElementById('internalGate');
+  const mainContent = document.getElementById('mainContent');
+  const menuFloat = document.querySelector('.menu-float');
+  
+  if (bootLoading) bootLoading.classList.remove('hidden');
+  if (gateEl) gateEl.classList.remove('open');
+  if (mainContent) mainContent.style.display = 'none';
+  if (menuFloat) menuFloat.style.display = 'none';
   
   // Bersihkan state rusak
   if (uUid && !sessionToken) {
@@ -46,22 +49,37 @@ if (menuFloat) menuFloat.style.display = 'none';
   const hasToken = !!(uUid && uUid.startsWith('M-') && sessionToken);
   const fastPath = hasToken && (Date.now() - lastVerify) < CACHE_MS;
   
-  // ==========================================
-  // FIRE PARALEL — t=0
-  // ==========================================
-  const questionPromise = (typeof window.API !== 'undefined' && window.API.getGateQuestion)
-    ? window.API.getGateQuestion()
-        .then(d => {
-          const label = document.getElementById('gateQuestion');
-          if (label) label.textContent = (d.success && d.question) ? d.question : 'Masukkan Kode Akses';
-          return d;
-        })
-        .catch(() => {
-          const label = document.getElementById('gateQuestion');
-          if (label) label.textContent = 'Masukkan Kode Akses';
-          return null;
-        })
-    : Promise.resolve(null);
+  // ═══════════════════════════════════════════════════════════
+  // FIRE PARALEL — t=0 (semua fire bersamaan)
+  // ═══════════════════════════════════════════════════════════
+  
+  // Gate question (dari preload atau fetch)
+  const questionPromise = (async () => {
+    if (window.__preloadGateQuestionPromise) {
+      const preload = await window.__preloadGateQuestionPromise;
+      window.__preloadGateQuestionPromise = null;
+      if (preload && preload.question) {
+        const label = document.getElementById('gateQuestion');
+        if (label) label.textContent = preload.question;
+        console.log('✅ Gate question from <head> preload');
+        return preload;
+      }
+    }
+    
+    if (typeof window.API !== 'undefined' && window.API.getGateQuestion) {
+      try {
+        const d = await window.API.getGateQuestion();
+        const label = document.getElementById('gateQuestion');
+        if (label) label.textContent = (d.success && d.question) ? d.question : 'Masukkan Kode Akses';
+        return d;
+      } catch(e) {
+        const label = document.getElementById('gateQuestion');
+        if (label) label.textContent = 'Masukkan Kode Akses';
+        return null;
+      }
+    }
+    return null;
+  })();
   
   const authConfigPromise = (typeof getAuthConfig === 'function')
     ? getAuthConfig().catch(() => null)
@@ -71,38 +89,55 @@ if (menuFloat) menuFloat.style.display = 'none';
     ? checkEventAvailability()
     : Promise.resolve();
   
-  // Preload berurutan: kas+history → crysta
   const preloadPromise = (async () => {
     try { if (window.preloadAllData) await window.preloadAllData(); } catch(e) {}
     try { if (window.preloadCrystaSilent) await window.preloadCrystaSilent(); } catch(e) {}
   })();
   
-  // ==========================================
-  // FAST PATH — verify < 5 menit → tampil instan
-  // ==========================================
-  if (fastPath) {
-    sessionStorage.setItem('u_last_verify', Date.now().toString());
+  // ═══════════════════════════════════════════════════════════
+  // HELPER: Hide boot → show gate
+  // ═══════════════════════════════════════════════════════════
+  function showGateFinal() {
+    if (bootLoading) bootLoading.classList.add('hidden');
+    showGate();
+  }
+  
+  // ═══════════════════════════════════════════════════════════
+  // HELPER: Hide boot → show content
+  // ═══════════════════════════════════════════════════════════
+  function showContentFinal() {
+    if (bootLoading) bootLoading.classList.add('hidden');
     hideGate();
     window.umbrellaGateVerified = true;
     document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
+    
     Promise.allSettled([questionPromise, eventPromise, preloadPromise]).then(() => {
       if (typeof buildMenu === 'function') {
         const mp = document.querySelector('.menu-panel ul');
         if (!mp || mp.children.length === 0) buildMenu();
       }
     });
+  }
+  
+  // ═══════════════════════════════════════════════════════════
+  // JALUR 2: FAST PATH — token valid < 5 menit → content instan
+  // ═══════════════════════════════════════════════════════════
+  if (fastPath) {
+    sessionStorage.setItem('u_last_verify', Date.now().toString());
+    showContentFinal();
     return true;
   }
   
-  // ==========================================
-  // OPSI 2a — TANPA TOKEN: gate langsung tampil
-  // ==========================================
+  // ═══════════════════════════════════════════════════════════
+  // JALUR 1A: TANPA TOKEN — gate tampil setelah question ready
+  // (tetap boot loading sampai question ready — supaya tidak "blank gate")
+  // ═══════════════════════════════════════════════════════════
   if (!hasToken) {
-    // Tunggu hanya question (fast — GAS-Content hardcoded)
+    // Tunggu question ready (biasanya cepat karena preload)
     await questionPromise;
-    showGate();
+    showGateFinal();
     
-    // Background: event + preload (tidak blocking gate)
+    // Background: event + preload (tidak blocking)
     Promise.allSettled([eventPromise, preloadPromise, authConfigPromise]).then(() => {
       if (typeof buildMenu === 'function') {
         const mp = document.querySelector('.menu-panel ul');
@@ -112,44 +147,56 @@ if (menuFloat) menuFloat.style.display = 'none';
     return false;
   }
   
-  // ==========================================
-  // OPSI 2b — ADA TOKEN: validasi dulu
-  // ==========================================
-  const config = await authConfigPromise;
+  // ═══════════════════════════════════════════════════════════
+  // JALUR 1B: ADA TOKEN — boot loading TETAP, tunggu validasi
+  // Ini yang BARU: user lihat boot loading, bukan gate flash
+  // ═══════════════════════════════════════════════════════════
   
-  if (!config) {
-    // Gagal resolve authConfig → fallback: gate (question kemungkinan sudah ready)
+  // Timeout fallback: kalau validasi > 15 detik → gate (jangan stuck di boot)
+  const timeoutId = setTimeout(() => {
+    console.warn('⚠️ Validasi timeout > 15s, fallback ke gate');
+    showGateFinal();
+  }, 15000);
+  
+  try {
+    const config = await authConfigPromise;
+    
+    if (!config) {
+      // Gagal resolve authConfig → gate
+      clearTimeout(timeoutId);
+      await questionPromise;
+      showGateFinal();
+      return false;
+    }
+    
+    const validateResult = await window.authFetch('validateGuestSession', 
+      { uid: uUid, token: sessionToken }
+    ).catch(() => null);
+    
+    clearTimeout(timeoutId);
+    
+    if (validateResult && validateResult.valid && validateResult.uid === uUid) {
+      // ✅ VALID → content tampil
+      sessionStorage.setItem('u_last_verify', Date.now().toString());
+      showContentFinal();
+      return true;
+    } else {
+      // ❌ INVALID → gate tampil
+      localStorage.removeItem('u_uid');
+      localStorage.removeItem('umbrella_session_token');
+      sessionStorage.removeItem('u_last_verify');
+      await questionPromise;
+      showGateFinal();
+      return false;
+    }
+  } catch(e) {
+    clearTimeout(timeoutId);
+    console.warn('⚠️ Validasi error (jaringan):', e.message);
+    // Network error → gate tampil (jangan hapus token, biar user retry)
     await questionPromise;
-    showGate();
+    showGateFinal();
     return false;
   }
-  
-  // Validasi (authFetch pakai cache authConfig)
-  const validateResult = await window.authFetch('validateGuestSession', { uid: uUid, token: sessionToken })
-    .catch(() => null);
-  
-  if (validateResult && validateResult.valid && validateResult.uid === uUid) {
-    // ✅ VALID → konten langsung tampil (gate tidak pernah muncul)
-    sessionStorage.setItem('u_last_verify', Date.now().toString());
-    hideGate();
-    window.umbrellaGateVerified = true;
-    document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
-    Promise.allSettled([questionPromise, eventPromise, preloadPromise]).then(() => {
-      if (typeof buildMenu === 'function') {
-        const mp = document.querySelector('.menu-panel ul');
-        if (!mp || mp.children.length === 0) buildMenu();
-      }
-    });
-    return true;
-  }
-  
-  // ❌ INVALID → gate tampil (question sudah ready dari paralel tadi)
-  await questionPromise;
-  showGate();
-  localStorage.removeItem('u_uid');
-  localStorage.removeItem('umbrella_session_token');
-  sessionStorage.removeItem('u_last_verify');
-  return false;
 }
 
 // ==========================================
@@ -217,10 +264,12 @@ function showGate() {
   const gate = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
+  const bootLoading = document.getElementById('bootLoading');
   
+  if (bootLoading) bootLoading.classList.add('hidden');
   if (gate) {
-    gate.style.display = '';          // ← RESET inline (kunci fix)
-    gate.classList.add('open');       // CSS .open { display: flex } aktif
+    gate.style.display = '';
+    gate.classList.add('open');
   }
   if (mainContent) mainContent.style.display = 'none';
   if (menuFloat) menuFloat.style.display = 'none';
@@ -236,10 +285,11 @@ function hideGate() {
   const gate = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
+  const bootLoading = document.getElementById('bootLoading');
   
-  // 🎯 Guard: skip jika sudah pernah hide (cegah cascade)
+  if (bootLoading) bootLoading.classList.add('hidden');
+  
   if (__gateHiddenOnce) {
-    // Pastikan tetap tersembunyi (idempotent)
     if (gate) {
       gate.classList.remove('open');
       gate.style.display = 'none';
@@ -259,7 +309,6 @@ function hideGate() {
   
   document.body.classList.remove('gate-active');
   
-  // ✅ buildMenu hanya dipanggil SEKALI per sesi
   if (typeof buildMenu === 'function') {
     buildMenu();
   }

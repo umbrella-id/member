@@ -29,12 +29,12 @@ async function checkGateStatus() {
   // ═══════════════════════════════════════════════════════════
   // INITIAL STATE: boot loading tampil, gate & content hidden
   // ═══════════════════════════════════════════════════════════
-  const boot-loading = document.getElementById('boot-loading');
+  const bootLoading = document.getElementById('boot-Loading');
   const gateEl = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
   
-  if (boot-loading) boot-loading.classList.remove('hidden');
+  if (bootLoading) bootLoading.classList.remove('hidden');
   if (gateEl) gateEl.classList.remove('open');
   if (mainContent) mainContent.style.display = 'none';
   if (menuFloat) menuFloat.style.display = 'none';
@@ -98,7 +98,7 @@ async function checkGateStatus() {
   // HELPER: Hide boot → show gate
   // ═══════════════════════════════════════════════════════════
   function showGateFinal() {
-    if (boot-loading) boot-loading.classList.add('hidden');
+    if (bootLoading) bootLoading.classList.add('hidden');
     showGate();
   }
   
@@ -106,7 +106,7 @@ async function checkGateStatus() {
   // HELPER: Hide boot → show content
   // ═══════════════════════════════════════════════════════════
   function showContentFinal() {
-    if (boot-loading) boot-loading.classList.add('hidden');
+    if (bootLoading) bootLoading.classList.add('hidden');
     hideGate();
     window.umbrellaGateVerified = true;
     document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
@@ -264,9 +264,11 @@ function showGate() {
   const gate = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
-  const boot-loading = document.getElementById('boot-loading');
+  const bootLoading = document.getElementById('boot-loading');   // ← TAMBAH
   
-  if (boot-loading) boot-loading.classList.add('hidden');
+  // Sembunyikan boot loading (gate siap tampil)
+  if (bootLoading) bootLoading.classList.add('hidden');         // ← TAMBAH
+  
   if (gate) {
     gate.style.display = '';
     gate.classList.add('open');
@@ -285,10 +287,12 @@ function hideGate() {
   const gate = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
-  const boot-loading = document.getElementById('boot-loading');
+  const bootLoading = document.getElementById('boot-loading');   // ← TAMBAH
   
-  if (boot-loading) boot-loading.classList.add('hidden');
+  // Sembunyikan boot loading
+  if (bootLoading) bootLoading.classList.add('hidden');         // ← TAMBAH
   
+  // Guard: skip jika sudah pernah hide (cegah cascade)
   if (__gateHiddenOnce) {
     if (gate) {
       gate.classList.remove('open');

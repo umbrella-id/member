@@ -18,9 +18,6 @@
  */
 
 // ==========================================
-// CEK STATUS GATE SAAT LOAD + VERIFIKASI BACKGROUND
-// ==========================================
-// ==========================================
 // CEK STATUS GATE SAAT LOAD — SELALU VALIDASI
 // ==========================================
 async function checkGateStatus() {
@@ -38,7 +35,7 @@ async function checkGateStatus() {
   if (mainContent) mainContent.style.display = 'none';
   if (menuFloat) menuFloat.style.display = 'none';
   
-  // Bersihkan state rusak: u_uid ada tapi token tidak
+  // Bersihkan state rusak
   if (uUid && !sessionToken) {
     localStorage.removeItem('u_uid');
     localStorage.removeItem('u_class');
@@ -47,10 +44,15 @@ async function checkGateStatus() {
   const hasToken = !!(uUid && uUid.startsWith('M-') && sessionToken);
   
   // ═══════════════════════════════════════════════════════════
-  // FIRE PARALEL — preload + validasi
+  // FIRE PARALEL — SEMUA dari t=0
   // ═══════════════════════════════════════════════════════════
   
-  // Gate question (dari preload atau fetch)
+  // 1. Auth config (preload dari <head> atau fetch)
+  const authConfigPromise = (typeof getAuthConfig === 'function')
+    ? getAuthConfig().catch(() => null)
+    : Promise.resolve(null);
+  
+  // 2. Gate question (dari preload)
   const questionPromise = (async () => {
     if (window.__preloadGateQuestionPromise) {
       const preload = await window.__preloadGateQuestionPromise;
@@ -76,23 +78,26 @@ async function checkGateStatus() {
     return null;
   })();
   
+  // 3. Event availability
   const eventPromise = (typeof checkEventAvailability === 'function')
     ? checkEventAvailability()
     : Promise.resolve();
   
+  // 4. Preload content (kas, crysta)
   const preloadPromise = (async () => {
     try { if (window.preloadAllData) await window.preloadAllData(); } catch(e) {}
     try { if (window.preloadCrystaSilent) await window.preloadCrystaSilent(); } catch(e) {}
   })();
   
   // ═══════════════════════════════════════════════════════════
-  // TANPA TOKEN → gate tampil setelah question ready
+  // TANPA TOKEN → gate setelah question ready (tidak perlu validasi)
   // ═══════════════════════════════════════════════════════════
   if (!hasToken) {
     await questionPromise;
     showGate();
     
-    Promise.allSettled([eventPromise, preloadPromise]).then(() => {
+    // Background: preload tetap jalan
+    Promise.allSettled([authConfigPromise, eventPromise, preloadPromise]).then(() => {
       if (typeof buildMenu === 'function') {
         const mp = document.querySelector('.menu-panel ul');
         if (!mp || mp.children.length === 0) buildMenu();
@@ -102,17 +107,30 @@ async function checkGateStatus() {
   }
   
   // ═══════════════════════════════════════════════════════════
-  // ADA TOKEN → SELALU VALIDASI KE SERVER (tanpa cache)
+  // ADA TOKEN → VALIDASI SEGERA SETELAH authConfig resolve
   // ═══════════════════════════════════════════════════════════
   
-  // Timeout fallback 15 detik → gate (jangan stuck)
+  // Timeout fallback 15 detik
   const timeoutId = setTimeout(() => {
     console.warn('⚠️ Validasi timeout > 15s, fallback ke gate');
     showGate();
   }, 15000);
   
   try {
-    // Validasi token ke GAS-Auth (authFetch sudah handle getAuthConfig)
+    // Tunggu authConfig (biasanya ~200ms karena preload)
+    const config = await authConfigPromise;
+    
+    if (!config) {
+      // Auth config gagal → gate
+      clearTimeout(timeoutId);
+      await questionPromise;
+      showGate();
+      return false;
+    }
+    
+    // authConfig ready → validasi SEGERA (tidak tunggu preload lain)
+    console.log('⚡ authConfig ready, validasi dimulai');
+    
     const validateResult = await window.authFetch('validateGuestSession', 
       { uid: uUid, token: sessionToken }
     ).catch((e) => {
@@ -123,11 +141,13 @@ async function checkGateStatus() {
     clearTimeout(timeoutId);
     
     if (validateResult && validateResult.valid && validateResult.uid === uUid) {
-      // ✅ VALID → content tampil
+      // ✅ VALID → content tampil SEGERA
+      console.log('✅ Token valid → content tampil');
       hideGate();
       window.umbrellaGateVerified = true;
       document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
       
+      // Background: preload content (tidak block)
       Promise.allSettled([questionPromise, eventPromise, preloadPromise]).then(() => {
         if (typeof buildMenu === 'function') {
           const mp = document.querySelector('.menu-panel ul');
@@ -135,7 +155,6 @@ async function checkGateStatus() {
         }
       });
       
-      console.log('✅ Token valid → content tampil');
       return true;
     } else {
       // ❌ INVALID → clear + gate
@@ -143,10 +162,10 @@ async function checkGateStatus() {
       localStorage.removeItem('u_uid');
       localStorage.removeItem('umbrella_session_token');
       
+      // Question kemungkinan sudah ready (dari preload, fire paralel)
       await questionPromise;
       showGate();
       
-      // Background preload (tidak blocking)
       Promise.allSettled([eventPromise, preloadPromise]).then(() => {
         if (typeof buildMenu === 'function') {
           const mp = document.querySelector('.menu-panel ul');
@@ -159,8 +178,6 @@ async function checkGateStatus() {
   } catch(e) {
     clearTimeout(timeoutId);
     console.warn('⚠️ Validasi exception:', e.message);
-    
-    // Exception → gate (jangan hapus token, biar user retry)
     await questionPromise;
     showGate();
     return false;

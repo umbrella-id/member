@@ -20,16 +20,15 @@
 // ==========================================
 // CEK STATUS GATE SAAT LOAD + VERIFIKASI BACKGROUND
 // ==========================================
+// ==========================================
+// CEK STATUS GATE SAAT LOAD — SELALU VALIDASI
+// ==========================================
 async function checkGateStatus() {
   const uUid = localStorage.getItem('u_uid') || '';
   const sessionToken = localStorage.getItem('umbrella_session_token') || '';
-  const lastVerify = parseInt(sessionStorage.getItem('u_last_verify') || '0');
-  const CACHE_MS = 5 * 60 * 1000;
   
-  // ═══════════════════════════════════════════════════════════
-  // INITIAL STATE: boot loading tampil, gate & content hidden
-  // ═══════════════════════════════════════════════════════════
-  const bootLoading = document.getElementById('boot-Loading');
+  // Boot loading tampil, gate & content hidden
+  const bootLoading = document.getElementById('boot-loading');
   const gateEl = document.getElementById('internalGate');
   const mainContent = document.getElementById('mainContent');
   const menuFloat = document.querySelector('.menu-float');
@@ -39,18 +38,16 @@ async function checkGateStatus() {
   if (mainContent) mainContent.style.display = 'none';
   if (menuFloat) menuFloat.style.display = 'none';
   
-  // Bersihkan state rusak
+  // Bersihkan state rusak: u_uid ada tapi token tidak
   if (uUid && !sessionToken) {
     localStorage.removeItem('u_uid');
     localStorage.removeItem('u_class');
-    sessionStorage.removeItem('u_last_verify');
   }
   
   const hasToken = !!(uUid && uUid.startsWith('M-') && sessionToken);
-  const fastPath = hasToken && (Date.now() - lastVerify) < CACHE_MS;
   
   // ═══════════════════════════════════════════════════════════
-  // FIRE PARALEL — t=0 (semua fire bersamaan)
+  // FIRE PARALEL — preload + validasi
   // ═══════════════════════════════════════════════════════════
   
   // Gate question (dari preload atau fetch)
@@ -61,11 +58,9 @@ async function checkGateStatus() {
       if (preload && preload.question) {
         const label = document.getElementById('gateQuestion');
         if (label) label.textContent = preload.question;
-        console.log('✅ Gate question from <head> preload');
         return preload;
       }
     }
-    
     if (typeof window.API !== 'undefined' && window.API.getGateQuestion) {
       try {
         const d = await window.API.getGateQuestion();
@@ -81,10 +76,6 @@ async function checkGateStatus() {
     return null;
   })();
   
-  const authConfigPromise = (typeof getAuthConfig === 'function')
-    ? getAuthConfig().catch(() => null)
-    : Promise.resolve(null);
-  
   const eventPromise = (typeof checkEventAvailability === 'function')
     ? checkEventAvailability()
     : Promise.resolve();
@@ -95,50 +86,13 @@ async function checkGateStatus() {
   })();
   
   // ═══════════════════════════════════════════════════════════
-  // HELPER: Hide boot → show gate
-  // ═══════════════════════════════════════════════════════════
-  function showGateFinal() {
-    if (bootLoading) bootLoading.classList.add('hidden');
-    showGate();
-  }
-  
-  // ═══════════════════════════════════════════════════════════
-  // HELPER: Hide boot → show content
-  // ═══════════════════════════════════════════════════════════
-  function showContentFinal() {
-    if (bootLoading) bootLoading.classList.add('hidden');
-    hideGate();
-    window.umbrellaGateVerified = true;
-    document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
-    
-    Promise.allSettled([questionPromise, eventPromise, preloadPromise]).then(() => {
-      if (typeof buildMenu === 'function') {
-        const mp = document.querySelector('.menu-panel ul');
-        if (!mp || mp.children.length === 0) buildMenu();
-      }
-    });
-  }
-  
-  // ═══════════════════════════════════════════════════════════
-  // JALUR 2: FAST PATH — token valid < 5 menit → content instan
-  // ═══════════════════════════════════════════════════════════
-  if (fastPath) {
-    sessionStorage.setItem('u_last_verify', Date.now().toString());
-    showContentFinal();
-    return true;
-  }
-  
-  // ═══════════════════════════════════════════════════════════
-  // JALUR 1A: TANPA TOKEN — gate tampil setelah question ready
-  // (tetap boot loading sampai question ready — supaya tidak "blank gate")
+  // TANPA TOKEN → gate tampil setelah question ready
   // ═══════════════════════════════════════════════════════════
   if (!hasToken) {
-    // Tunggu question ready (biasanya cepat karena preload)
     await questionPromise;
-    showGateFinal();
+    showGate();
     
-    // Background: event + preload (tidak blocking)
-    Promise.allSettled([eventPromise, preloadPromise, authConfigPromise]).then(() => {
+    Promise.allSettled([eventPromise, preloadPromise]).then(() => {
       if (typeof buildMenu === 'function') {
         const mp = document.querySelector('.menu-panel ul');
         if (!mp || mp.children.length === 0) buildMenu();
@@ -148,53 +102,67 @@ async function checkGateStatus() {
   }
   
   // ═══════════════════════════════════════════════════════════
-  // JALUR 1B: ADA TOKEN — boot loading TETAP, tunggu validasi
-  // Ini yang BARU: user lihat boot loading, bukan gate flash
+  // ADA TOKEN → SELALU VALIDASI KE SERVER (tanpa cache)
   // ═══════════════════════════════════════════════════════════
   
-  // Timeout fallback: kalau validasi > 15 detik → gate (jangan stuck di boot)
+  // Timeout fallback 15 detik → gate (jangan stuck)
   const timeoutId = setTimeout(() => {
     console.warn('⚠️ Validasi timeout > 15s, fallback ke gate');
-    showGateFinal();
+    showGate();
   }, 15000);
   
   try {
-    const config = await authConfigPromise;
-    
-    if (!config) {
-      // Gagal resolve authConfig → gate
-      clearTimeout(timeoutId);
-      await questionPromise;
-      showGateFinal();
-      return false;
-    }
-    
+    // Validasi token ke GAS-Auth (authFetch sudah handle getAuthConfig)
     const validateResult = await window.authFetch('validateGuestSession', 
       { uid: uUid, token: sessionToken }
-    ).catch(() => null);
+    ).catch((e) => {
+      console.warn('Validasi error:', e.message);
+      return null;
+    });
     
     clearTimeout(timeoutId);
     
     if (validateResult && validateResult.valid && validateResult.uid === uUid) {
       // ✅ VALID → content tampil
-      sessionStorage.setItem('u_last_verify', Date.now().toString());
-      showContentFinal();
+      hideGate();
+      window.umbrellaGateVerified = true;
+      document.dispatchEvent(new CustomEvent('umbrella-gate-verified'));
+      
+      Promise.allSettled([questionPromise, eventPromise, preloadPromise]).then(() => {
+        if (typeof buildMenu === 'function') {
+          const mp = document.querySelector('.menu-panel ul');
+          if (!mp || mp.children.length === 0) buildMenu();
+        }
+      });
+      
+      console.log('✅ Token valid → content tampil');
       return true;
     } else {
-      // ❌ INVALID → gate tampil
+      // ❌ INVALID → clear + gate
+      console.log('❌ Token invalid → gate');
       localStorage.removeItem('u_uid');
       localStorage.removeItem('umbrella_session_token');
-      sessionStorage.removeItem('u_last_verify');
+      
       await questionPromise;
-      showGateFinal();
+      showGate();
+      
+      // Background preload (tidak blocking)
+      Promise.allSettled([eventPromise, preloadPromise]).then(() => {
+        if (typeof buildMenu === 'function') {
+          const mp = document.querySelector('.menu-panel ul');
+          if (!mp || mp.children.length === 0) buildMenu();
+        }
+      });
+      
       return false;
     }
   } catch(e) {
     clearTimeout(timeoutId);
-    console.warn('⚠️ Validasi error (jaringan):', e.message);
-    // Network error → gate tampil (jangan hapus token, biar user retry)
+    console.warn('⚠️ Validasi exception:', e.message);
+    
+    // Exception → gate (jangan hapus token, biar user retry)
     await questionPromise;
-    showGateFinal();
+    showGate();
     return false;
   }
 }
